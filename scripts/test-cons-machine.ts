@@ -70,7 +70,7 @@ const fakeDb = {
     return [];
   },
 };
-const env = { DB: fakeDb, CACHE: {}, BOT_TOKEN: "test", WEBHOOK_SECRET: "x" } as never;
+const env = { DB: fakeDb, CACHE: {}, BOT_TOKEN: "test", WEBHOOK_SECRET: "x", TELEGRAM_OWNER_ID: "7" } as never;
 
 // Api ساختگی — اعلان‌های ارسالی جمع می‌شوند
 const sent: Array<{ chat_id: number; markdown: string }> = [];

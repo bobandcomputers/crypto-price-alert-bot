@@ -1,4 +1,16 @@
-# مقادیر محلی برای wrangler dev - در .dev.vars واقعی بریزید و کامیت نکنید
+# این فایل را به .dev.vars کپی کنید. فقط سطرهای لازم را فعال کنید.
 BOT_TOKEN=REPLACE_WITH_BOTFATHER_TOKEN
 WEBHOOK_SECRET=REPLACE_WITH_RANDOM_SECRET
+
+# پس از ثبت وب‌هوک، عددی را که ربات با /myid برمی‌گرداند وارد کنید.
+# TELEGRAM_OWNER_ID=REPLACE_WITH_YOUR_NUMERIC_ID
+
+# برای یک سرویس، آدرس و شناسهٔ مدل را در wrangler.jsonc تنظیم کنید.
+# OPENAI_API_KEY=REPLACE_WITH_PROVIDER_KEY
+
+# برای فهرست AI_PROVIDERS، نام هر کلید باید با apiKeySecret یکسان باشد.
+# PRIMARY_API_KEY=REPLACE_WITH_PRIMARY_KEY
+# BACKUP_API_KEY=REPLACE_WITH_BACKUP_KEY
+
+# اگر از تنظیمات پیش‌فرض Numes استفاده می‌کنید، این سطر را فعال کنید.
 # NUMES_API_KEY=REPLACE_WITH_NUMES_KEY

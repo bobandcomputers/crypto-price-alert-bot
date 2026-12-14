@@ -1,65 +1,89 @@
 import type { Env } from "../types.ts";
-import { RULEBOOK_SYSTEM, type Analysis } from "./rules.ts";
+import { complete, decode, messages, type Mode, type Validate } from "./completions.ts";
+import { keyVersion, providerKey, providers, WORKERS_AI, WORKERS_MODEL, type Provider } from "./providers.ts";
+import { record, reserve, reserveFallback, type ModelState } from "./usage.ts";
 
-const FALLBACK = "@cf/google/gemma-4-26b-a4b-it";
-const DEFAULT_MODELS = ["deepseek/deepseek-v4.1-flash:free", "amazon/ergo-1.0:free"];
-
-async function reserveFallback(env: Env): Promise<boolean> {
-  const result = await env.DB.prepare(
-    `INSERT INTO scout_ai_usage (utc_day, calls) VALUES (?1, 1)
-     ON CONFLICT(utc_day) DO UPDATE SET calls = calls + 1 WHERE calls < 144`
-  ).bind(Math.floor(Date.now() / 86_400_000)).run();
-  return result.meta.changes === 1;
+function firstMode(p: Provider, saved?: string | null): Mode {
+  if (p.api !== "chat" && (saved === "responses" || saved === "plainResponses")) return saved;
+  if (p.api === "responses") return "responses";
+  return saved === "basic" || saved === "compact" ? saved : "chat";
 }
 
-function decode(content: string | null | undefined, validate: (value: unknown) => Analysis): Analysis {
-  if (!content) throw new Error("empty response");
-  try {
-    return validate(JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")));
-  } catch {
-    throw new Error("invalid review");
+async function tryProvider(env: Env, p: Provider, input: string, validate: Validate, failures: string[], deadline: number) {
+  const key = providerKey(env, p);
+  if (!key) {
+    failures.push(`${p.name} missing key`);
+    return;
   }
-}
-
-export async function analyze(env: Env, context: unknown, validate: (value: unknown) => Analysis) {
-  const messages = [
-    { role: "system" as const, content: RULEBOOK_SYSTEM },
-    { role: "user" as const, content: JSON.stringify(context) },
-  ];
-  const options = { messages, temperature: 0, response_format: { type: "json_object" as const } };
-  const models = env.NUMES_MODEL?.split(",").map(s => s.trim()).filter(Boolean);
-  const failures: string[] = [];
-  if (env.NUMES_API_KEY) {
-    for (const model of models?.length ? models : DEFAULT_MODELS) {
-      try {
-        const r = await fetch("https://api.numes.ai/api/v1/chat/completions", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${env.NUMES_API_KEY}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ model, ...options, max_tokens: 650 }),
-          signal: AbortSignal.timeout(12_000),
-        });
-        if (!r.ok) {
-          failures.push(`${model} HTTP ${r.status}`);
-          continue;
-        }
-        const data = await r.json() as { choices?: Array<{ message?: { content?: string } }> };
-        const analysis = decode(data.choices?.[0]?.message?.content, validate);
-        return { analysis, model, failures };
-      } catch (e) {
-        failures.push(`${model} ${e instanceof Error && e.message === "invalid review" ? e.message : "unavailable"}`);
+  const version = await keyVersion(p, key);
+  const { results } = await env.DB.prepare("SELECT * FROM ai_model_state WHERE provider=?1").bind(p.name).all<ModelState>();
+  for (const model of p.models) {
+    const saved = results.find(r => r.model === model);
+    if (saved && saved.retry_at > Date.now()) {
+      failures.push(`${p.name}/${model} cooldown`);
+      continue;
+    }
+    let mode = firstMode(p, saved?.mode);
+    const tried = new Set<Mode>();
+    let retries = p.retries;
+    while (Date.now() < deadline) {
+      if (!await reserve(env, p, version)) {
+        failures.push(`${p.name} limit or cooldown`);
+        return;
       }
+      const timeout = Math.max(1, Math.min(p.timeoutMs, deadline - Date.now()));
+      const result = await complete(p, key, version, model, mode, input, validate, timeout);
+      if (result.analysis) {
+        await record(env, p.name, { ...result, mode });
+        return { analysis: result.analysis, provider: p.name, model, failures };
+      }
+      failures.push(`${p.name}/${model} ${result.error}`);
+      if (result.transient && !result.quota?.until && retries-- > 0) continue;
+      tried.add(mode);
+      if (result.nextMode && !tried.has(result.nextMode) && !result.quota?.until) {
+        mode = result.nextMode;
+        continue;
+      }
+      if (!result.stopProvider && !result.quota?.until) {
+        result.modelRetryAt = Date.now() + (result.error === "model unavailable" ? 3_600_000 : 60_000);
+      }
+      await record(env, p.name, result);
+      if (result.stopProvider || result.quota?.until) return;
+      break;
     }
   }
-  if (env.AI && await reserveFallback(env)) {
-    try {
-      const result = await env.AI.run(FALLBACK, {
-        ...options, max_completion_tokens: 650, chat_template_kwargs: { enable_thinking: false },
-      }, { signal: AbortSignal.timeout(20_000) });
-      const analysis = decode(result.choices?.[0]?.message?.content, validate);
-      return { analysis, model: FALLBACK, failures };
-    } catch (e) {
-      failures.push(`${FALLBACK} ${e instanceof Error ? e.message.slice(0, 120) : "unavailable"}`);
+}
+
+export async function analyze(env: Env, context: unknown, validate: Validate, lease = Date.now()) {
+  const { list, issues, fallback, limit } = providers(env);
+  const failures = issues.map(label => `${label} invalid configuration`);
+  const input = JSON.stringify(context);
+  const primary = list.find(p => p.enabled);
+  // Leave time for the final Workers AI call before another cron can reclaim the review.
+  const deadline = Math.min(Date.now() + 75_000, lease + 95_000);
+  for (const p of list) {
+    if (!p.enabled) continue;
+    if (Date.now() >= deadline) {
+      failures.push("review time limit");
+      break;
     }
-  } else if (env.AI) failures.push("daily fallback limit");
+    const result = await tryProvider(env, p, input, validate, failures, deadline);
+    if (result) return { ...result, failover: p !== primary || result.model !== p.models[0] };
+  }
+  if (Date.now() >= lease + 115_000) throw new Error("review time limit");
+  if (fallback && env.AI && await reserveFallback(env, limit)) {
+    try {
+      const result = await env.AI.run(WORKERS_MODEL, {
+        messages: messages(input), temperature: 0, response_format: { type: "json_object" },
+        max_completion_tokens: 650, chat_template_kwargs: { enable_thinking: false },
+      }, { signal: AbortSignal.timeout(Math.max(1, Math.min(20_000, lease + 115_000 - Date.now()))) });
+      const analysis = decode(result, validate);
+      await record(env, WORKERS_AI, { model: WORKERS_MODEL });
+      return { analysis, provider: WORKERS_AI, model: WORKERS_MODEL, failures, failover: !!primary };
+    } catch {
+      await record(env, WORKERS_AI, { model: WORKERS_MODEL, error: "unavailable or invalid review", retryAt: Date.now() + 60_000 });
+      failures.push(`${WORKERS_AI} unavailable or invalid review`);
+    }
+  } else if (fallback) failures.push("daily fallback limit or cooldown");
   throw new Error(failures.join(", ") || "no analyst configured");
 }

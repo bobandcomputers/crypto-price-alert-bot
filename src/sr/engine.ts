@@ -3,9 +3,9 @@
  * قیودِ Workers Free: هر اجرا باندِ کوچک دارد؛ صفِ رویدادها با بازتلاشِ مجزا از تولید.
  * قانونِ کتاب: کندلِ ناتمام هرگز — همه‌ی رویدادها فقط از کندلِ بسته‌شده.
  */
-import { Api, InputFile } from "grammy";
+import { Api } from "grammy";
 import { closedCandles, klines, type Kline } from "../market/kucoin.ts";
-import { priceFa, priceEn, toFa, pctShort, rtlFix } from "../format.ts";
+import { priceFa, priceEn, toFa, pctShort } from "../format.ts";
 import {
   srRole,
   srCategoryLabel,
@@ -55,7 +55,7 @@ import {
   type ExtremeRec,
   type SrPrefs,
 } from "./state.ts";
-import { plainFromRich } from "../alerts/dispatch.ts";
+import { makeSender } from "../alerts/dispatch.ts";
 
 export const SR_TFS = ["1h", "4h", "1d", "1w"] as const;
 /** پنجره‌های بسته — هرکدام با یک درخواستِ KuCoin پوشش داده می‌شود؛ بک‌فیلِ عمیقِ پله‌ایِ بعدی */
@@ -297,7 +297,7 @@ export async function runSrTick(env: Env): Promise<void> {
 export async function deliverPending(env: Env, api?: Api): Promise<void> {
   const pend = await pendingEvents(env, 12);
   if (pend.length === 0) return;
-  const api2 = api ?? new Api(env.BOT_TOKEN);
+  const send = makeSender(api ?? new Api(env.BOT_TOKEN), env);
   for (const p of pend) {
     try {
       let md = p.md;
@@ -307,37 +307,11 @@ export async function deliverPending(env: Env, api?: Api): Promise<void> {
         png = await renderEventChart(env, p.k).catch(() => null);
         md = md.replace("[[CHART]]", png ? "![نواحی حمایت و مقاومت](tg://photo?id=CHART)" : "");
       }
-      await sendSrEvent(api2, p.chatId, md, png);
+      await send(p.chatId, md, undefined, png ? { png, filename: "sr_zone.png" } : undefined);
       await markDelivered(env, p.k, p.chatId, true);
     } catch {
       await markDelivered(env, p.k, p.chatId, false);
     }
-  }
-}
-
-async function sendSrEvent(api: Api, chatId: number, md: string, png: Uint8Array<ArrayBuffer> | null): Promise<void> {
-  md = rtlFix(md);
-  if (png) {
-    try {
-      await api.raw.sendRichMessage({
-        chat_id: chatId,
-        rich_message: {
-          markdown: md,
-          is_rtl: true,
-          media: [{ id: "CHART", media: { type: "photo", media: new InputFile(png, "sr_zone.png") } }],
-        },
-      } as never);
-      return;
-    } catch {
-      // ریک+مدیا پشتیبانی نشد — عکسِ ساده با کپشنِ متنی؛ سیگنال نباید به تصویر وابسته بماند
-      await api.sendPhoto(chatId, new InputFile(png, "sr_zone.png"), { caption: plainFromRich(md), parse_mode: "HTML" });
-      return;
-    }
-  }
-  try {
-    await api.raw.sendRichMessage({ chat_id: chatId, rich_message: { markdown: md, is_rtl: true } } as never);
-  } catch {
-    await api.sendMessage(chatId, plainFromRich(md));
   }
 }
 

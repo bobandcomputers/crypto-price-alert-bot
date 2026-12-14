@@ -1,5 +1,7 @@
 import { Bot, InputFile, type Api, type Context } from "grammy";
 import { scoutSummary } from "./ai/messages.ts";
+import { ownerId } from "./access.ts";
+import { ownerCommands, registerPrivate } from "./private.ts";
 import type { Env } from "./types.ts";
 import { fa, maCardTexts, consSummaryLines, consSummaryAtrLines, alertDesc } from "./texts/fa.ts";
 import {
@@ -91,13 +93,13 @@ interface MyCtx extends Context {
   env: Env;
 }
 
-let cached: { token: string; bot: Bot<MyCtx> } | null = null;
+let cached: { env: Env; bot: Bot<MyCtx> } | null = null;
 
 export function getBot(env: Env): Bot<MyCtx> {
-  if (cached && cached.token === env.BOT_TOKEN) return cached.bot;
+  if (cached?.env === env) return cached.bot;
   const bot = new Bot<MyCtx>(env.BOT_TOKEN);
   register(bot, env);
-  cached = { token: env.BOT_TOKEN, bot };
+  cached = { env, bot };
   return bot;
 }
 
@@ -108,7 +110,7 @@ export async function initBot(env: Env): Promise<Bot<MyCtx>> {
 }
 
 /** توضیح دستورها به فارسی — پس از /init و در نخستین آپدیت ص زده می‌شود */
-export async function registerCommandDescriptions(bot: Bot<MyCtx>) {
+export async function registerCommandDescriptions(bot: Bot<MyCtx>, env: Env) {
   const commands = [
     { command: "start", description: fa.bot.cmd.start },
     { command: "price", description: fa.bot.cmd.price },
@@ -124,6 +126,7 @@ export async function registerCommandDescriptions(bot: Bot<MyCtx>) {
     { command: "prices", description: fa.bot.cmd.prices },
     { command: "settings", description: fa.bot.cmd.settings },
     { command: "help", description: fa.bot.cmd.help },
+    { command: "myid", description: "نمایش شناسهٔ عددی تلگرام من" },
   ];
 
   // ⚠️ نکته‌ی مهم تلگرام: فقط ثبتِ language_code "fa" کافی نیست —
@@ -145,6 +148,8 @@ export async function registerCommandDescriptions(bot: Bot<MyCtx>) {
     bot.api.setChatMenuButton({ menu_button: { type: "commands" } }),
   ];
 
+  const owner = ownerId(env);
+  if (owner) jobs.push(bot.api.setMyCommands([...commands, ...ownerCommands], { scope: { type: "chat", chat_id: owner } }));
   const results = await Promise.allSettled(jobs);
   const failed = results.filter((r) => r.status === "rejected");
   if (failed.length > 0) {
@@ -498,6 +503,7 @@ WIZ_HOOKS.sr = async (c, a) => {
 // ---------- ثبت همه بخش‌ها ----------
 
 function register(bot: Bot<MyCtx>, env: Env) {
+  registerPrivate(bot, env);
   bot.use(async (ctx, next) => {
     (ctx as MyCtx).env = env;
     if (ctx.from) {

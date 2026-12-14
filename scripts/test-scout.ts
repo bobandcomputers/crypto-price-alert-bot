@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test, type TestContext } from "node:test";
+import { database } from "./fixture-db.ts";
+import { setAccess } from "../src/access.ts";
+import { aiStatus } from "../src/ai/status.ts";
 import { runScoutTick } from "../src/ai/engine.ts";
 import { history, memory } from "../src/ai/journal.ts";
 import { FIVE, MINUTE, QUARTER } from "../src/ai/market.ts";
@@ -18,28 +19,6 @@ const plan: Scenario = {
 };
 const view = { summary: "حمایت حفظ شد. مقاومت بعدی ۱۰۷ است.", scenarios: [plan] };
 const flat = { summary: "سطح قبلی از دست رفت. فعلاً صبر کن.", scenarios: [] };
-
-function database(t: TestContext) {
-  const sql = new DatabaseSync(":memory:");
-  t.after(() => sql.close());
-  sql.exec("CREATE TABLE cache (k TEXT PRIMARY KEY, v TEXT NOT NULL, exp INTEGER NOT NULL)");
-  for (const file of ["0005_scout", "0006_scout_journal"]) {
-    sql.exec(readFileSync(new URL(`../migrations/${file}.sql`, import.meta.url), "utf8"));
-  }
-  function prepare(query: string, bindings: Record<string, SQLInputValue> = {}) {
-    const statement = sql.prepare(query);
-    return {
-      bind: (...args: SQLInputValue[]) => prepare(query, Object.fromEntries(args.map((v, i) => [i + 1, v]))),
-      first: async () => statement.get(bindings) ?? null,
-      all: async () => ({ results: statement.all(bindings) }),
-      run: async () => {
-        const result = statement.run(bindings);
-        return { meta: { changes: result.changes, last_row_id: result.lastInsertRowid } };
-      },
-    };
-  }
-  return { sql, DB: { prepare, batch: (commands: ReturnType<typeof prepare>[]) => Promise.all(commands.map(c => c.run())) } };
-}
 
 type Candle = { close: number; high?: number; low?: number; volume?: number; buyFraction?: number };
 const periods: Record<string, number> = { "1m": MINUTE, "5m": FIVE, "1H": 60 * MINUTE, "1Dutc": 1440 * MINUTE };
@@ -69,13 +48,14 @@ async function replay(t: TestContext, ids = [1]) {
   };
   const answer = () => ({ choices: [{ message: { content: JSON.stringify(state.result) } }] });
   const env = {
-    DB, NUMES_API_KEY: "fixture", AI: { async run() {
+    DB, TELEGRAM_OWNER_ID: "1", NUMES_API_KEY: "fixture", AI: { async run() {
       state.fallbackCalls++;
       if (state.fallbackDown) throw new Error("timeout");
       return answer();
     } },
   } as unknown as Env;
   for (const id of ids) {
+    if (id !== 1) await setAccess(env, 1, id, true);
     await scoutSetEnabled(env, id, true);
     await scoutSymbolAdd(env, id, "BTC");
   }
@@ -145,6 +125,59 @@ async function replay(t: TestContext, ids = [1]) {
 }
 
 const crossing = { close: 101.2, volume: 200 };
+
+test("revocation during tracking retires only the removed user's card and prevents further delivery", async t => {
+  const r = await replay(t, [1, 2]);
+  await r.tick(0);
+  r.candles.set(5, crossing);
+  await r.tick(5);
+  await setAccess(r.env, 1, 2, false);
+  r.candles.set(10, { close: 107.2 });
+  await r.tick(10);
+  assert.deepEqual(r.messages.map(m => m.id), [1, 2, 1]);
+  assert.deepEqual(r.statuses(), ["t1_hit", "expired"]);
+});
+
+test("an existing subscription alone cannot trigger market or model requests", async t => {
+  const r = await replay(t);
+  r.env.TELEGRAM_OWNER_ID = "99";
+  await r.tick(0);
+  assert.equal(r.calls.length, 0);
+  assert.equal(r.state.fallbackCalls, 0);
+  await setAccess(r.env, 99, 1, true);
+  await r.tick(1);
+  assert.equal(r.calls.length, 0);
+  await r.tick(15);
+  assert.equal(r.contexts.length, 1);
+});
+
+test("the next provider sees the earlier review and the same monitor history, and an empty review retires the plan", async t => {
+  const r = await replay(t);
+  r.env.AI_PROVIDERS = [
+    { name: "A", baseURL: "https://a.invalid/v1", models: ["arbitrary/a"], apiKeySecret: "A_API_KEY" },
+    { name: "B", baseURL: "https://api.numes.ai/api/v1", models: ["arbitrary/b"], apiKeySecret: "NUMES_API_KEY" },
+  ];
+  r.env.A_API_KEY = "fixture";
+  let first = true;
+  r.state.intercept = url => {
+    if (url.hostname !== "a.invalid") return;
+    if (!first) return new Response(null, { status: 429, headers: { "Retry-After": "1800" } });
+    first = false;
+    return Response.json({ choices: [{ message: { content: JSON.stringify(view) } }] });
+  };
+  await r.tick(0);
+  await r.tick(5);
+  r.state.result = flat;
+  await r.tick(15);
+  assert.equal(r.contexts[0].previous_review?.summary, view.summary);
+  assert.deepEqual(r.contexts[0].monitor, ["waiting", "waiting"]);
+  assert.equal((await r.latest("review"))?.outcome, "no_setup");
+  assert.equal(r.state.fallbackCalls, 0);
+  assert.match((await aiStatus(r.env)).join("\n"), /۲ تحلیل موفق، ۱ مورد/);
+  r.candles.set(20, crossing);
+  await r.tick(20);
+  assert.equal(r.messages.length, 0);
+});
 
 test("small price increments remain distinct on the plan, entry card and breakeven notice", async t => {
   const r = await replay(t);
@@ -555,12 +588,12 @@ test("a database claim finishing beyond two minutes cannot send a card or occupy
 });
 
 test("Telegram cannot start a plain-text retry after the entry deadline", async t => {
-  const r = await replay(t);
+  const r = await replay(t, [1, 2, 3]);
   const plain: number[] = [];
   const send = makeSender({
     raw: { sendRichMessage: async () => { r.advance(3_000); throw new Error("failed"); } },
     sendMessage: async (id: number) => { plain.push(id); },
-  } as unknown as Parameters<typeof makeSender>[0]);
+  } as unknown as Parameters<typeof makeSender>[0], r.env);
   await assert.rejects(send(1, "test", Date.now() + 2_000));
   await send(2, "test", Date.now() + 5_000);
   await send(3, "test");
@@ -814,6 +847,7 @@ test("a permanently unreachable chat cannot block a new signal for another subsc
   await r.tick(0);
   r.candles.set(5, crossing);
   await r.tick(5);
+  await setAccess(r.env, 1, 2, true);
   await scoutSymbolAdd(r.env, 2, "BTC");
   await scoutSetEnabled(r.env, 2, true);
   await r.tick(15);
@@ -884,6 +918,7 @@ test("a subscriber who joined after the close cannot receive that bar's delayed 
   r.state.tapeLag = true;
   r.candles.set(5, crossing);
   await r.tick(5);
+  await setAccess(r.env, 1, 2, true);
   await scoutSetEnabled(r.env, 2, true);
   await scoutSymbolAdd(r.env, 2, "BTC");
   r.state.tapeLag = false;

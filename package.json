@@ -12,7 +12,7 @@
     "db:apply:local": "wrangler d1 migrations apply crypto-alert-db --local",
     "db:apply:remote": "wrangler d1 migrations apply crypto-alert-db --remote",
     "typecheck": "tsc --noEmit",
-    "test:scout": "tsx --test scripts/test-scout.ts",
+    "test:scout": "tsx --test scripts/test-scout.ts scripts/test-providers.ts scripts/test-private.ts",
     "test:detectors": "tsx scripts/test-detectors.ts",
     "test:cons": "tsx scripts/test-cons-machine.ts",
     "test:wy": "tsx scripts/test-wy.ts",

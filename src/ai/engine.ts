@@ -17,7 +17,7 @@ export async function runScoutTick(env: Env, scheduledTime: number, sender?: Sen
   const symbols = new Set([...pairs.map(p => p.symbol), ...ideas.map(i => i.symbol)]);
   if (!symbols.size) return;
   if (scheduledTime % 86_400_000 < MINUTE) await prune(env, at);
-  const send = sender ?? makeSender(new Api(env.BOT_TOKEN));
+  const send = sender ?? makeSender(new Api(env.BOT_TOKEN), env);
   await Promise.all([...symbols].map(async symbol => {
     try {
       const ids = pairs.filter(p => p.symbol === symbol && p.since < at).map(p => p.tg_id);
@@ -101,10 +101,10 @@ async function scan(env: Env, send: Sender, symbol: string, at: number, ids: num
       monitor, follow_ups: [...new Set(followUps)],
     };
     stage = "model_error";
-    const { analysis, model, failures } = await analyze(env, context, raw => review(raw, data, frames.regime));
+    const { analysis, provider, model, failures, failover } = await analyze(env, context, raw => review(raw, data, frames.regime), lease);
     const result = analysis.scenarios.length ? "armed" : analysis.rejected.length ? "rejected" : "no_setup";
     const detail = JSON.stringify({
-      model, failures, feed: data.feed, flow: context.market.cvd_change_90m !== null,
+      provider, model, failover, failures: failures.slice(-12).map(f => f.slice(0, 180)), feed: data.feed, flow: context.market.cvd_change_90m !== null,
       previous_at: prev?.reviewedAt ?? null, monitor, follow_ups: context.follow_ups,
     });
     await finish(env, symbol, at, "review", lease, result, detail, analysis);

@@ -99,11 +99,11 @@ async function scanSymbol(
   const price = result.price;
 
   if (!needsKlines) {
-    for (const a of alerts) {
+    for (const a of allowed) {
       const hit = a.type === "price" ? evalPriceAlert(a, price) : null;
       if (hit && (await claimAlertFire(env, a.id))) {
         result.fired.push({ id: a.id, symbol, type: a.type });
-        await safeNotify(api, a, { price });
+        await safeNotify(env, api, a, { price });
       }
     }
     return result;
@@ -132,7 +132,7 @@ async function scanSymbol(
         if (hit && (await claimAlertFire(env, a.id))) {
           result.fired.push({ id: a.id, symbol, type: a.type });
           const bias = await dailySma200Bias(env, symbol, hit.closePrice).catch(() => null);
-          await safeNotify(api, a, {
+          await safeNotify(env, api, a, {
             price,
             closePrice: hit.closePrice,
             maValue: hit.maValue,
@@ -147,7 +147,7 @@ async function scanSymbol(
       const hit = isTouch ? evalMaTouch(a, ks) : evalMaAlert(a, ks);
       if (hit && (await claimAlertFire(env, a.id))) {
         result.fired.push({ id: a.id, symbol, type: a.type });
-        await safeNotify(api, a, { price, closePrice: hit.closePrice, maValue: hit.maValue, closeTime: hit.closeTime });
+        await safeNotify(env, api, a, { price, closePrice: hit.closePrice, maValue: hit.maValue, closeTime: hit.closeTime });
       }
     } else if (a.type === "consolidation") {
       const ks = klKeys.get(`${a.tf}:${klinesLimitFor(a)}`);
@@ -156,7 +156,7 @@ async function scanSymbol(
       const hit = evalConsolidation(a, recent, price);
       if (hit && (await claimAlertFire(env, a.id))) {
         result.fired.push({ id: a.id, symbol, type: a.type });
-        await safeNotify(api, a, {
+        await safeNotify(env, api, a, {
           price,
           low: hit.low,
           high: hit.high,
@@ -167,7 +167,7 @@ async function scanSymbol(
       const hit = evalPriceAlert(a, price);
       if (hit && (await claimAlertFire(env, a.id))) {
         result.fired.push({ id: a.id, symbol, type: a.type });
-        await safeNotify(api, a, { price });
+        await safeNotify(env, api, a, { price });
       }
     }
   }
@@ -189,9 +189,9 @@ export function klinesLimitFor(a: AlertRow): number {
   return 2;
 }
 
-async function safeNotify(api: Api, alert: AlertRow, data: Parameters<typeof dispatchAlert>[2]): Promise<void> {
+async function safeNotify(env: Env, api: Api, alert: AlertRow, data: Parameters<typeof dispatchAlert>[3]): Promise<void> {
   try {
-    await dispatchAlert(api, alert as AlertRow & { chat_id: number }, data);
+    await dispatchAlert(env, api, alert, data);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes("403") || msg.includes("403: Forbidden") || msg.includes("chat not found")) {

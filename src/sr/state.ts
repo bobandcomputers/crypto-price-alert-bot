@@ -4,6 +4,7 @@
  * همه‌چیز در «همان» دیتابیسِ DB است — سقفِ رایگانِ D1 برای نوشتن ۱۰۰ هزار در روز است؛ خیلی سرِ رحمت.
  */
 import type { Env } from "../types.ts";
+import { allowedSql, ownerId } from "../access.ts";
 import type { SrZone } from "./core.ts";
 
 // ---------- طرحِ جداول (یک‌بار در حیاتِ isolate ساخته می‌شود) ----------
@@ -61,10 +62,9 @@ function schemaOnce(env: Env): Promise<void> {
     const prefsV2 = await env.DB.prepare("SELECT v FROM sr_progress WHERE k = ?1").bind("prefsV2").first<{ v: string }>();
     if (!prefsV2) {
       try {
-        await env.DB.batch([
-          env.DB.prepare("ALTER TABLE sr_prefs ADD COLUMN tfs TEXT NOT NULL DEFAULT 'all'"),
-          env.DB.prepare("INSERT OR REPLACE INTO sr_progress (k, v) VALUES ('prefsV2', '1')"),
-        ]);
+        const migrated = await env.DB.prepare("SELECT 1 FROM pragma_table_info('sr_prefs') WHERE name='tfs'").first();
+        if (!migrated) await env.DB.prepare("ALTER TABLE sr_prefs ADD COLUMN tfs TEXT NOT NULL DEFAULT 'all'").run();
+        await env.DB.prepare("INSERT OR REPLACE INTO sr_progress (k, v) VALUES ('prefsV2', '1')").run();
       } catch (e) {
         console.error("sr prefs migration (non-fatal):", e instanceof Error ? e.message : e);
       }
@@ -177,9 +177,9 @@ export async function suppressEvent(env: Env, k: string, chatId: number): Promis
 export async function pendingEvents(env: Env, limit = 20): Promise<PendingEvent[]> {
   await schemaOnce(env);
   const rows = await env.DB.prepare(
-    `SELECT k, chat_id, md, tries FROM sr_events WHERE status = 0 AND tries < 3 ORDER BY created_at LIMIT ?1`
+    `SELECT k, chat_id, md, tries FROM sr_events WHERE status = 0 AND tries < 3 AND ${allowedSql("chat_id", "?2")} ORDER BY created_at LIMIT ?1`
   )
-    .bind(limit)
+    .bind(limit, ownerId(env))
     .all<{ k: string; chat_id: number; md: string; tries: number }>();
   return (rows.results ?? []).map((r) => ({ k: r.k, chatId: r.chat_id, md: r.md, tries: r.tries }));
 }
@@ -242,15 +242,17 @@ export async function saveSrPrefs(env: Env, tgId: number, prefs: SrPrefs): Promi
 // ---------- افرادِ زیرِ مشاهده‌ی یک نماد ----------
 
 export async function watchlistSubscribers(env: Env, base: string): Promise<number[]> {
-  const rows = await env.DB.prepare("SELECT tg_id FROM watchlist WHERE symbol = ?1").bind(base).all<{ tg_id: number }>();
+  const rows = await env.DB.prepare(`SELECT tg_id FROM watchlist WHERE symbol = ?1 AND ${allowedSql("tg_id", "?2")}`)
+    .bind(base, ownerId(env)).all<{ tg_id: number }>();
   return (rows.results ?? []).map((r) => r.tg_id);
 }
 
 /** نمادهای واچ‌لیستِ فقطِ کاربرانی که S/Rشان روشن است — خوراکِ کرنِ تحلیل */
 export async function allWatchSymbols(env: Env): Promise<string[]> {
+  await schemaOnce(env);
   const rows = await env.DB.prepare(
-    "SELECT DISTINCT w.symbol AS symbol FROM watchlist w WHERE NOT EXISTS (SELECT 1 FROM sr_prefs p WHERE p.tg_id = w.tg_id AND p.enabled = 0)"
-  ).all<{ symbol: string }>();
+    `SELECT DISTINCT w.symbol AS symbol FROM watchlist w WHERE ${allowedSql("w.tg_id")} AND NOT EXISTS (SELECT 1 FROM sr_prefs p WHERE p.tg_id = w.tg_id AND p.enabled = 0)`
+  ).bind(ownerId(env)).all<{ symbol: string }>();
   return (rows.results ?? []).map((r) => r.symbol).filter(Boolean);
 }
 

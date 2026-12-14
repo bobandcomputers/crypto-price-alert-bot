@@ -1,5 +1,6 @@
 import type { Env } from "./types.ts";
 import { DEFAULTS } from "./defaults.ts";
+import { allowedSql, ownerId } from "./access.ts";
 
 // ---------- کشِ داغ روی D1 (جایگزینِ KV — سقفِ رایگانِ نوشتنِ KV فقط ۱۰۰۰/روز بود) ----------
 // D1 رایگان: ۱۰۰ هزار نوشتن در روز — برای کشِ تیکرها/کندل‌ها به‌قدرِ کافی است.
@@ -215,7 +216,8 @@ export async function watchlistRemove(env: Env, tgId: number, symbol: string) {
 
 /** همهٔ نمادهای یکتای واچ‌لیستِ همهٔ کاربران — خوراکِ کانسولیدیشنِ خودکار */
 export async function allWatchlistSymbols(env: Env): Promise<string[]> {
-  const rows = await env.DB.prepare("SELECT DISTINCT symbol FROM watchlist").all<{ symbol: string }>();
+  const rows = await env.DB.prepare(`SELECT DISTINCT symbol FROM watchlist WHERE ${allowedSql("tg_id")}`)
+    .bind(ownerId(env)).all<{ symbol: string }>();
   return (rows.results ?? []).map((r) => r.symbol).filter(Boolean);
 }
 
@@ -284,10 +286,11 @@ export async function scoutSymbolRemove(env: Env, tgId: number, symbol: string) 
 /** جفت‌های (نماد، صاحبِ فعال) — خوراکِ موتور؛ فقط کاربرانی که روشن کرده‌اند */
 export async function activeScoutPairs(env: Env) {
   const { results } = await env.DB.prepare(
-    `SELECT s.symbol, st.tg_id, MAX(s.added_at, st.updated_at) AS since
+    `SELECT s.symbol, st.tg_id, MAX(s.added_at, st.updated_at, COALESCE(a.granted_at,0)) AS since
      FROM scout_symbols s JOIN scout_state st ON st.tg_id = s.tg_id
-     WHERE st.enabled = 1 ORDER BY s.symbol`
-  ).all<{ symbol: string; tg_id: number; since: number }>();
+     LEFT JOIN bot_access a ON a.owner_id=?1 AND a.tg_id=st.tg_id
+     WHERE ?1>0 AND (st.tg_id=?1 OR a.tg_id IS NOT NULL) AND st.enabled = 1 ORDER BY s.symbol`
+  ).bind(ownerId(env)).all<{ symbol: string; tg_id: number; since: number }>();
   return (results ?? []).filter((r) => r.symbol);
 }
 
@@ -301,29 +304,31 @@ export async function claimIdea(
     `INSERT INTO trade_ideas (symbol, tg_id, direction, entry, stop, t1, t2, rr, setup, reason, status, created_at, expires_at, updated_at)
      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'entered', ?11, ?12, ?11
      FROM scout_symbols s JOIN scout_state st USING(tg_id)
-     WHERE s.symbol=?1 AND s.tg_id=?2 AND st.enabled=1 AND MAX(s.added_at, st.updated_at) < ?13
+      WHERE s.symbol=?1 AND s.tg_id=?2 AND st.enabled=1 AND MAX(s.added_at, st.updated_at) < ?13
+        AND ?14>0 AND (?2=?14 OR EXISTS (SELECT 1 FROM bot_access WHERE owner_id=?14 AND tg_id=?2 AND granted_at < ?13))
        AND NOT EXISTS (SELECT 1 FROM trade_ideas WHERE symbol=?1 AND tg_id=?2
            AND (status IN ('active','entered','t1_hit') OR (created_at >= ?13 AND status != 'delivery_failed')))`
   )
     .bind(
       i.symbol, i.tg_id, i.direction, i.entry, i.stop, i.t1, i.t2 ?? null, i.rr,
-      i.setup ?? null, i.reason ?? null, now, i.expires_at, confirmedAt
+      i.setup ?? null, i.reason ?? null, now, i.expires_at, confirmedAt, ownerId(env)
     )
     .run();
   return r.meta.changes ? r.meta.last_row_id : 0;
 }
 
 export async function updateIdeaStatus(env: Env, id: number, from: IdeaStatus, status: IdeaStatus, at: number): Promise<boolean> {
-  const r = await env.DB.prepare("UPDATE trade_ideas SET status = ?2, updated_at = ?3 WHERE id = ?1 AND status = ?4")
-    .bind(id, status, at, from)
+  const r = await env.DB.prepare(`UPDATE trade_ideas SET status = ?2, updated_at = ?3 WHERE id = ?1 AND status = ?4
+    AND ${allowedSql("tg_id", "?5")}`)
+    .bind(id, status, at, from, ownerId(env))
     .run();
   return (r.meta?.changes ?? 0) > 0;
 }
 
 export async function liveIdeasAll(env: Env): Promise<TradeIdea[]> {
   const { results } = await env.DB.prepare(
-    `SELECT * FROM trade_ideas WHERE status IN ('active','entered','t1_hit') ORDER BY id`
-  ).all<TradeIdea>();
+    `SELECT * FROM trade_ideas WHERE status IN ('active','entered','t1_hit') AND ${allowedSql("tg_id")} ORDER BY id`
+  ).bind(ownerId(env)).all<TradeIdea>();
   return results ?? [];
 }
 
@@ -444,7 +449,8 @@ export async function setAlertStatus(env: Env, tgId: number, id: number, status:
 
 /** همه‌ی هشدارهای فعالِ یک نوع برای همه‌ی کاربران (برای کرون) */
 export async function activeAlertsAll(env: Env): Promise<AlertRow[]> {
-  const { results } = await env.DB.prepare("SELECT * FROM alerts WHERE status = 'active'").all<Record<string, unknown>>();
+  const { results } = await env.DB.prepare(`SELECT * FROM alerts WHERE status = 'active' AND chat_id=tg_id AND ${allowedSql("tg_id")}`)
+    .bind(ownerId(env)).all<Record<string, unknown>>();
   return (results ?? []).map(normalizeRow);
 }
 
@@ -454,9 +460,10 @@ export async function activeAlertsAll(env: Env): Promise<AlertRow[]> {
  */
 export async function claimAlertFire(env: Env, id: number): Promise<boolean> {
   const res = await env.DB.prepare(
-    "UPDATE alerts SET status = 'fired', fired_at = datetime('now') WHERE id = ?1 AND status = 'active'"
+    `UPDATE alerts SET status = 'fired', fired_at = datetime('now') WHERE id = ?1 AND status = 'active'
+     AND chat_id=tg_id AND ${allowedSql("tg_id", "?2")}`
   )
-    .bind(id)
+    .bind(id, ownerId(env))
     .run();
   return (res.meta.changes ?? 0) > 0;
 }

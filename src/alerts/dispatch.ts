@@ -1,4 +1,6 @@
-import type { Api } from "grammy";
+import { InputFile, type Api } from "grammy";
+import { canUse } from "../access.ts";
+import type { Env } from "../types.ts";
 import { richPriceAlert, richConsolidationAlert, richMaAlert, richMaTouchAlert, richMaVolumeAlert, priceTargetDescription } from "./rich.ts";
 import type { AlertRow } from "../db.ts";
 import { priceFa, toFa, rtlFix } from "../format.ts";
@@ -85,8 +87,11 @@ export function plainFromRich(md: string): string {
     .trim();
 }
 
-export function makeSender(api: Api): Sender {
-  return async (chatId, markdown, deadline) => {
+type Chart = { png: Uint8Array<ArrayBuffer>; filename: string };
+
+export function makeSender(api: Api, env: Env) {
+  return async (chatId: number, markdown: string, deadline?: number, chart?: Chart) => {
+    if (!await canUse(env, chatId)) throw new Error("access revoked");
     const left = deadline === undefined ? undefined : deadline - Date.now();
     if (left !== undefined && left <= 0) throw new Error("entry window closed");
     // grammY ships Node's signal type for its web build, which uses the native Worker signal.
@@ -95,19 +100,27 @@ export function makeSender(api: Api): Sender {
     try {
       await api.raw.sendRichMessage({
         chat_id: chatId,
-        rich_message: { markdown: text, is_rtl: true },
+        rich_message: {
+          markdown: text, is_rtl: true,
+          media: chart ? [{ id: "CHART", media: { type: "photo", media: new InputFile(chart.png, chart.filename) } }] : undefined,
+        },
       }, signal);
     } catch (err) {
-      if (signal?.aborted || (deadline !== undefined && Date.now() >= deadline)) throw err;
-      await api.sendMessage(chatId, plainFromRich(text), undefined, signal);
+      if (!await canUse(env, chatId) || signal?.aborted || (deadline !== undefined && Date.now() >= deadline)) throw err;
+      if (chart) {
+        await api.sendPhoto(chatId, new InputFile(chart.png, chart.filename), { caption: plainFromRich(text), parse_mode: "HTML" }, signal);
+      } else {
+        await api.sendMessage(chatId, plainFromRich(text), undefined, signal);
+      }
     }
   };
 }
 
 /** متن و ارسالِ دقیق هر نوع هشدار */
 export async function dispatchAlert(
+  env: Env,
   api: Api,
-  alert: AlertRow & { chat_id: number },
+  alert: AlertRow,
   data: {
     price: number;
     low?: number;
@@ -122,7 +135,7 @@ export async function dispatchAlert(
     bias?: "up" | "down" | null;
   }
 ): Promise<void> {
-  const send = makeSender(api);
+  const send = makeSender(api, env);
   let md: string;
   switch (alert.type) {
     case "price":

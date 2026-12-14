@@ -8,6 +8,7 @@
  * جداول در نخستین استفاده ساخته می‌شوند — مایگریشنِ SQL لازم نیست.
  */
 import type { Env } from "../types.ts";
+import { allowedSql, ownerId } from "../access.ts";
 import type { PtState } from "./core.ts";
 
 // ---------- طرحِ جداول (یک‌بار در حیاتِ isolate) ----------
@@ -117,9 +118,9 @@ export async function pendingPtEvents(env: Env, limit = 12): Promise<PtPendingEv
   await schemaOnce(env);
   try {
     const rows = await env.DB.prepare(
-      `SELECT k, chat_id, md, tries FROM pt_events WHERE status = 0 AND tries < 3 ORDER BY created_at LIMIT ?1`
+      `SELECT k, chat_id, md, tries FROM pt_events WHERE status = 0 AND tries < 3 AND ${allowedSql("chat_id", "?2")} ORDER BY created_at LIMIT ?1`
     )
-      .bind(limit)
+      .bind(limit, ownerId(env))
       .all<{ k: string; chat_id: number; md: string; tries: number }>();
     return (rows.results ?? []).map((r) => ({ k: r.k, chatId: r.chat_id, md: r.md, tries: r.tries }));
   } catch (err) {

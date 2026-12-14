@@ -14,8 +14,7 @@ import { watchlistSubscribers } from "../sr/state.ts";
 import { tickerPrice, klines, closedCandles, type Kline } from "../market/kucoin.ts";
 import { evalConsolidation, type ConsolidationHit } from "../detectors/consolidation.ts";
 import { tfHours } from "../defaults.ts";
-import { rtlFix } from "../format.ts";
-import { plainFromRich } from "../alerts/dispatch.ts";
+import { makeSender } from "../alerts/dispatch.ts";
 import { richConsAutoEnter, richConsAutoBreak } from "../alerts/rich.ts";
 import { loadNotifyPrefs } from "../notify.ts";
 import { dailySma200Bias } from "../market/bias.ts";
@@ -107,7 +106,7 @@ export async function advanceConsState(
     let lastEvent = prev?.last_event_at ?? 0;
     if (!wasIn && now - lastEvent > CONS_COOLDOWN_MS && prefs.consEnter) {
       lastEvent = now;
-      await sendConsEvent(api, tgId, richConsAutoEnter(symbol, tf, hit));
+      await sendConsEvent(env, api, tgId, richConsAutoEnter(symbol, tf, hit));
     }
     await putConsState(env, tgId, symbol, tf, {
       in_box: true,
@@ -142,6 +141,7 @@ export async function advanceConsState(
     lastEvent = now;
     const bias = await dailySma200Bias(env, symbol, last.close).catch(() => null);
     await sendConsEvent(
+      env,
       api,
       tgId,
       richConsAutoBreak(symbol, tf, { low: prev.box_low, high: prev.box_high }, last.close, up ? "up" : "down", volRatio, bias)
@@ -150,18 +150,10 @@ export async function advanceConsState(
   await putConsState(env, tgId, symbol, tf, { in_box: false, box_low: null, box_high: null, last_event_at: lastEvent });
 }
 
-/** ارسالِ اعلانِ خودکار — rich با fallbackِ ساده، همان الگوی makeSender */
-async function sendConsEvent(api: Api, chatId: number, markdown: string): Promise<void> {
+async function sendConsEvent(env: Env, api: Api, chatId: number, markdown: string): Promise<void> {
   try {
-    await api.raw.sendRichMessage({
-      chat_id: chatId,
-      rich_message: { markdown: rtlFix(markdown), is_rtl: true },
-    } as never);
-  } catch {
-    try {
-      await api.sendMessage(chatId, plainFromRich(rtlFix(markdown)));
-    } catch (err) {
-      console.error("cons event send failed:", err instanceof Error ? err.message : err);
-    }
+    await makeSender(api, env)(chatId, markdown);
+  } catch (err) {
+    console.error("cons event send failed:", err instanceof Error ? err.message : err);
   }
 }

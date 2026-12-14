@@ -3,6 +3,7 @@
   "name": "crypto-price-alert-bot",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
+  "keep_vars": true,
   "observability": { "enabled": true },
   "rules": [
     { "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true },
@@ -10,6 +11,23 @@
   ],
   "triggers": { "crons": ["* * * * *"] },
   "vars": {
+    // TELEGRAM_OWNER_ID و کلیدها را در بخش Secrets تنظیم کنید.
+    // برای یک سرویس، سه سطر زیر را با مقادیر خودتان فعال کنید.
+    // "OPENAI_BASE_URL": "https://api.openai.com/v1",
+    // "OPENAI_MODEL": "YOUR_MODEL_ID",
+    // "OPENAI_API": "auto",
+
+    // برای چند سرویس یا تعیین سقف مصرف، این آرایه جای تنظیمات تک‌سرویسی را می‌گیرد.
+    // "AI_PROVIDERS": [
+    //   { "name": "Primary", "baseURL": "https://primary.example/v1", "apiKeySecret": "PRIMARY_API_KEY",
+    //     "models": ["YOUR_MODEL_ID"], "priority": 1, "dailyLimit": 300 },
+    //   { "name": "Backup", "baseURL": "https://backup.example/api/v1", "apiKeySecret": "BACKUP_API_KEY",
+    //     "models": ["YOUR_BACKUP_MODEL_ID"], "priority": 2, "dailyLimit": 200 }
+    // ],
+
+    // "NUMES_MODEL": "deepseek/deepseek-v4.1-flash:free,amazon/ergo-1.0:free",
+    // "AI_FALLBACK_ENABLED": "1",
+    // "AI_FALLBACK_DAILY_LIMIT": "144",
     "WEBHOOK_PATH": "/webhook",
     "LEGACY_MUTED": "1"
   },

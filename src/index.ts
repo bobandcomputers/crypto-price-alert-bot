@@ -1,4 +1,5 @@
 import type { Env } from "./types.ts";
+import { ownerId } from "./access.ts";
 import { initBot } from "./bot.ts";
 import { runSrTick, srSnapshot, renderSrPanelChart } from "./sr/engine.ts";
 import { runConsTick } from "./cons/engine.ts";
@@ -26,6 +27,8 @@ export default {
 
     // سلامت
     if (path === "/healthz") return new Response("ok");
+    if (!env.WEBHOOK_SECRET?.trim()) return new Response("unconfigured", { status: 503 });
+    const webhookPath = env.WEBHOOK_PATH || WEBHOOK_PATH_DEFAULT;
 
     // عیب‌یابی منبع داده: GET /debug/symbol?symbol=BTC&tf=4h&key=SECRET
     if (path === "/debug/symbol") {
@@ -187,14 +190,15 @@ export default {
         const firstPriceHit = alerts.find((a) => a.type === "price" && a.symbol in (out as object) && evalPriceAlert(a, out[`${a.symbol}_price`] as number));
         if (firstPriceHit) {
           steps.push(`claiming alert ${firstPriceHit.id}...`);
-          out.fire_test = {
-            claimed: await claimAlertFire(env, firstPriceHit.id),
-            notify: await dispatchAlert(new Api(env.BOT_TOKEN), firstPriceHit as never, {
+          const claimed = await claimAlertFire(env, firstPriceHit.id);
+          out.fire_test = claimed ? {
+            claimed,
+            notify: await dispatchAlert(env, new Api(env.BOT_TOKEN), firstPriceHit, {
               price: out[`${firstPriceHit.symbol}_price`] as number,
             })
               .then(() => "sent")
               .catch((e: unknown) => `FAILED: ${e instanceof Error ? e.message : e}`),
-          };
+          } : { claimed };
         } else {
           steps.push("no price alert currently triggered");
         }
@@ -210,6 +214,7 @@ export default {
       if (url.searchParams.get("key") !== env.WEBHOOK_SECRET) {
         return new Response("forbidden", { status: 403 });
       }
+      if (env.LEGACY_MUTED === "1") return Response.json({ muted: true });
       try {
         const summary = await runScan(env);
         return new Response(JSON.stringify(summary, null, 2), {
@@ -228,6 +233,7 @@ export default {
       if (url.searchParams.get("key") !== env.WEBHOOK_SECRET) {
         return new Response("forbidden", { status: 403 });
       }
+      if (env.LEGACY_MUTED === "1") return Response.json({ muted: true });
       try {
         await runConsTick(env);
         return new Response(JSON.stringify({ ok: true }, null, 2), {
@@ -246,7 +252,7 @@ export default {
       if (url.searchParams.get("key") !== env.WEBHOOK_SECRET) {
         return new Response("forbidden", { status: 403 });
       }
-      const hook = `https://${url.host}/webhook`;
+      const hook = `https://${url.host}${webhookPath}`;
       const res = await fetch(
         `https://api.telegram.org/bot${env.BOT_TOKEN}/setWebhook`,
         {
@@ -262,14 +268,13 @@ export default {
       );
       const bot = await initBot(env);
       // ثبت فهرست دستورها برای منوی «/» — بی‌درنگ و بدون اتکا به آپدیت بعدی
-      await registerCommandDescriptions(bot).catch((e) =>
+      await registerCommandDescriptions(bot, env).catch((e) =>
         console.error("setMyCommands failed:", e instanceof Error ? e.message : e)
       );
       return new Response(await res.text(), { status: res.status });
     }
 
     // آپدیت‌های تلگرام — مسیر وب‌هوک (root یا مسیر اختصاصی)
-    const webhookPath = env.WEBHOOK_PATH || WEBHOOK_PATH_DEFAULT;
     if (request.method === "POST" && (path === webhookPath || path === "/")) {
       const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
       if (secret !== env.WEBHOOK_SECRET) {
@@ -284,6 +289,7 @@ export default {
   },
 
   scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) {
+    if (!ownerId(env)) return;
     ctx.waitUntil(runScoutTick(env, event.scheduledTime).catch((err) => console.error("scout tick failed:", err)));
     if (env.LEGACY_MUTED === "1") return;
     ctx.waitUntil(runScan(env).catch((err) => console.error("scan failed:", err)));
@@ -302,7 +308,7 @@ async function handleUpdate(env: Env, update: Record<string, unknown>): Promise<
     if (!commandsRegistered) {
       commandsRegistered = true;
       // توضیح دستورها فقط یک‌بار در حیات isolate
-      await registerCommandDescriptions(bot).catch((e) =>
+      await registerCommandDescriptions(bot, env).catch((e) =>
         console.error("setMyCommands failed:", e instanceof Error ? e.message : e)
       );
     }

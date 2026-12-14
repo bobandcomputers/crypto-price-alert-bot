@@ -52,7 +52,7 @@ const RTL_WIRING = [
   ["bot.ts", "replyRich/editRich", /markdown: rtlFix\(/],
   ["format.ts", "definition", /export function rtlFix/],
   ["richbtn.ts", "buttonRows", /rtlFix\(\s*b\.label\s*\)/],
-  ["sr/engine.ts", "sendSrEvent", /md = rtlFix\(md\)/],
+  ...["ai", "cons", "sr", "wy", "patterns"].map(dir => [`${dir}/engine.ts`, "makeSender", /makeSender\(/]),
 ];
 
 function walkDir(dir, acc = []) {

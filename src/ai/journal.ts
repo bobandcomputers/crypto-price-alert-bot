@@ -68,7 +68,7 @@ export async function finish(env: Env, symbol: string, at: number, kind: Kind, l
   await env.DB.prepare(
     `UPDATE scout_journal SET recorded_at=?5,outcome=?6,detail=?7,analysis=?8
      WHERE symbol=?1 AND kind=?2 AND bar_at=?3 AND recorded_at=?4 AND outcome='running'`
-  ).bind(symbol, kind, at, lease, Date.now(), outcome, detail.slice(0, 500), analysis ? JSON.stringify(analysis) : null).run();
+  ).bind(symbol, kind, at, lease, Date.now(), outcome, analysis ? detail : detail.slice(0, 500), analysis ? JSON.stringify(analysis) : null).run();
 }
 
 export async function prune(env: Env, at: number): Promise<void> {
@@ -76,5 +76,6 @@ export async function prune(env: Env, at: number): Promise<void> {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM scout_journal WHERE bar_at < ?1").bind(at - 30 * day),
     env.DB.prepare("DELETE FROM scout_ai_usage WHERE utc_day < ?1").bind(Math.floor(at / day) - 30),
+    env.DB.prepare("DELETE FROM ai_provider_usage WHERE utc_day < ?1").bind(Math.floor(at / day) - 62),
   ]);
 }

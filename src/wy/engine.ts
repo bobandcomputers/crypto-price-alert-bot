@@ -9,7 +9,7 @@
  *  • صفِ ارسالِ جدا از تولید؛ کلیدِ آشتیِ انحصاری ضدِ دوباره‌پیام پس از ری‌استارت
  *  • قانونِ کتاب: کندلِ ناتمام هرگز — همه‌چیز از کندلِ بسته‌شده.
  */
-import { Api, InputFile } from "grammy";
+import { Api } from "grammy";
 import type { Env } from "../types.ts";
 import { klines, closedCandles } from "../market/kucoin.ts";
 import { renderCandleChart } from "../market/chart.ts";
@@ -17,8 +17,8 @@ import type { ChartZoneOverlay } from "../market/chartSvg.ts";
 import { allWatchlistSymbols } from "../db.ts";
 import { watchlistSubscribers } from "../sr/state.ts";
 import { loadNotifyPrefs } from "../notify.ts";
-import { priceFa, toFa, rtlFix } from "../format.ts";
-import { plainFromRich } from "../alerts/dispatch.ts";
+import { priceFa, toFa } from "../format.ts";
+import { makeSender } from "../alerts/dispatch.ts";
 import {
   WY_TFS,
   WY_PARAMS,
@@ -126,7 +126,7 @@ async function pushWyEventToWatchers(env: Env, k: string, sym: string, tf: strin
 export async function deliverPendingWy(env: Env, api?: Api): Promise<void> {
   const pend = await pendingWyEvents(env);
   if (pend.length === 0) return;
-  const api2 = api ?? new Api(env.BOT_TOKEN);
+  const send = makeSender(api ?? new Api(env.BOT_TOKEN), env);
   for (const p of pend) {
     try {
       let md = p.md;
@@ -136,37 +136,11 @@ export async function deliverPendingWy(env: Env, api?: Api): Promise<void> {
         png = await renderWyEventChart(env, p.k).catch(() => null);
         md = md.replace("[[CHART]]", png ? "![جعبهٔ فازبندی](tg://photo?id=CHART)" : "");
       }
-      await sendWyEvent(api2, p.chatId, md, png);
+      await send(p.chatId, md, undefined, png ? { png, filename: "wy_phase.png" } : undefined);
       await markWyDelivered(env, p.k, p.chatId, true);
     } catch {
       await markWyDelivered(env, p.k, p.chatId, false);
     }
-  }
-}
-
-async function sendWyEvent(api: Api, chatId: number, md: string, png: Uint8Array<ArrayBuffer> | null): Promise<void> {
-  md = rtlFix(md);
-  if (png) {
-    try {
-      await api.raw.sendRichMessage({
-        chat_id: chatId,
-        rich_message: {
-          markdown: md,
-          is_rtl: true,
-          media: [{ id: "CHART", media: { type: "photo", media: new InputFile(png, "wy_phase.png") } }],
-        },
-      } as never);
-      return;
-    } catch {
-      // رچ+مدیا پذیرفته نشد — عکسِ ساده با کپشن؛ سیگنال نباید به تصویر وابسته بماند
-      await api.sendPhoto(chatId, new InputFile(png, "wy_phase.png"), { caption: plainFromRich(md), parse_mode: "HTML" });
-      return;
-    }
-  }
-  try {
-    await api.raw.sendRichMessage({ chat_id: chatId, rich_message: { markdown: md, is_rtl: true } } as never);
-  } catch {
-    await api.sendMessage(chatId, plainFromRich(md));
   }
 }
 

@@ -4,9 +4,16 @@ export interface Env {
   BOT_TOKEN: string;
   WEBHOOK_SECRET: string;
   WEBHOOK_PATH?: string;
-  /** کلیدِ numes.ai — با wrangler secret put ست می‌شود، هرگز در کد/گیت نیست */
+  TELEGRAM_OWNER_ID?: string;
+  AI_PROVIDERS?: string | unknown[];
+  OPENAI_API_KEY?: string;
+  OPENAI_BASE_URL?: string;
+  OPENAI_MODEL?: string;
+  OPENAI_API?: string;
+  AI_FALLBACK_ENABLED?: string;
+  AI_FALLBACK_DAILY_LIMIT?: string;
+  [key: `${string}_API_KEY`]: string | undefined;
   NUMES_API_KEY?: string;
-  /** فهرستِ مدل‌های numes با اولویت، جداشده با کاما */
   NUMES_MODEL?: string;
   AI?: Ai;
   /** خاموشیِ سراسریِ هشدارهای قدیمی برای دورهٔ آزمایشِ سیگنال اوتومات — «۱» یعنی ساکت */
