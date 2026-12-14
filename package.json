@@ -1,0 +1,34 @@
+{
+  "name": "crypto-price-alert-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Persian Telegram bot for crypto price alerts, candlestick charts and closed-candle OKX trade signals on Cloudflare Workers.",
+  "main": "src/index.ts",
+  "scripts": {
+    "dev": "wrangler dev",
+    "dev:scheduled": "wrangler dev --test-scheduled",
+    "deploy": "wrangler deploy",
+    "db:apply:local": "wrangler d1 migrations apply crypto-alert-db --local",
+    "db:apply:remote": "wrangler d1 migrations apply crypto-alert-db --remote",
+    "typecheck": "tsc --noEmit",
+    "test:scout": "tsx --test scripts/test-scout.ts",
+    "test:detectors": "tsx scripts/test-detectors.ts",
+    "test:cons": "tsx scripts/test-cons-machine.ts",
+    "test:wy": "tsx scripts/test-wy.ts",
+    "test:wizard": "tsx scripts/test-wizard.ts",
+    "test:patterns": "tsx scripts/test-patterns.ts",
+    "sample:chart": "tsx scripts/sample-chart.ts"
+  },
+  "dependencies": {
+    "@resvg/resvg-wasm": "^2.6.2",
+    "grammy": "^1.38.4"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261006.1",
+    "@types/node": "^26.6.5",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.50.0"
+  }
+}

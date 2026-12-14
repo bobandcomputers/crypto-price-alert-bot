@@ -1,0 +1,4 @@
+# مقادیر محلی برای wrangler dev - در .dev.vars واقعی بریزید و کامیت نکنید
+BOT_TOKEN=REPLACE_WITH_BOTFATHER_TOKEN
+WEBHOOK_SECRET=REPLACE_WITH_RANDOM_SECRET
+# NUMES_API_KEY=REPLACE_WITH_NUMES_KEY
